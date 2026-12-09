@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-Hant" class="dark" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TW-QVM Quant Terminal — 台股＋ETF 長期複利與現金流決策平台</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('tw-qvm-theme');
+          var theme = t === 'light' ? 'light' : 'dark';
+          var el = document.documentElement;
+          el.dataset.theme = theme;
+          if (theme === 'light') {
+            el.classList.remove('dark');
+          } else {
+            el.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

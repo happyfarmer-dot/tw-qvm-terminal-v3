@@ -1,0 +1,51 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build outputs
+dist/
+build/
+*.egg-info/
+
+# Python virtual environment & cache
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local databases & caches
+*.db
+*.sqlite
+*.sqlite3
+data/tw_qvm_cache.db
+pipeline/cache/*.json.gz
+pipeline/cache/*.json
+frontend/public/data/stocks_bundle.json
+frontend/public/data/stocks_index.json
+frontend/public/data/details/
+
+# Environment variables (do not commit secrets)
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

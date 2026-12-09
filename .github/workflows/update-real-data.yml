@@ -1,0 +1,98 @@
+name: Update Real TW Stock Data & Deploy v3.0
+
+on:
+  schedule:
+    # 僅於交易日盤後更新（UTC 06:30 = 台北 14:30 台股收盤後；UTC 00:30 = 台北 08:30 美股收盤後）
+    - cron: '30 6 * * 1-5'
+    - cron: '30 0 * * 2-6'
+  workflow_dispatch:
+    inputs:
+      target_symbols:
+        description: '優先抓取特定台股代號（選填，逗號分隔，如 2330,6669）'
+        required: false
+        default: ''
+        type: string
+      force_refresh:
+        description: '強制重新回補 7 年歷史與財報（忽略本地快取）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-and-publish-tw-qvm
+  cancel-in-progress: false
+
+jobs:
+  fetch-build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore pipeline cache (no git history bloat)
+        uses: actions/cache@v4
+        with:
+          path: pipeline/cache
+          key: tw-qvm-pipeline-cache-${{ github.run_id }}
+          restore-keys: |
+            tw-qvm-pipeline-cache-
+
+      - name: Install pipeline dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ./pipeline
+
+      - name: Run TW-QVM v3.0 Free Data Pipeline
+        env:
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
+          MAX_FINMIND_STOCKS_PER_RUN: '65'
+          MAX_YFINANCE_FPE_PER_RUN: '30'
+          TARGET_SYMBOLS: ${{ inputs.target_symbols || '' }}
+          FORCE_REFRESH: ${{ inputs.force_refresh || false }}
+        run: |
+          python -m pipeline.fetch_tw_data
+
+      - name: Refresh Walk-Forward Backtest Summary (Weekly or Manual)
+        run: |
+          if [ ! -f frontend/public/data/backtest_summary.json ] || [ "$(date +%u)" = "1" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            python -m pipeline.backtest_engine || echo "Backtest skipped"
+          fi
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build Frontend with Fresh Data
+        run: |
+          cd frontend
+          npm ci
+          npm run build
+
+      - name: Single-Commit Overwrite Publish to gh-pages (Zero History Bloat)
+        run: |
+          cd frontend/dist
+          git init -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          touch .nojekyll
+          git add -A
+          git commit -m "deploy(v3.0): publish fresh TW-QVM data & frontend ($(date -u +%Y-%m-%dT%H:%MZ))"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages:gh-pages
+
+      - name: Optional Deploy to Firebase Hosting
+        if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          channelId: live
+          entryPoint: .
