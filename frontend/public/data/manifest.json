@@ -1,25 +1,25 @@
 {
   "version": 1,
   "status": "ready",
-  "updatedAtTaipei": "2026-12-09 14:02",
-  "updatedAtUtc": "2026-12-09T06:02:06.064323+00:00",
+  "updatedAtTaipei": "2026-12-09 15:55",
+  "updatedAtUtc": "2026-12-09T07:55:27.075096+00:00",
   "regime": {
     "regime": "DEFENSIVE",
-    "riskBudgetPct": 52.2,
+    "riskBudgetPct": 50.0,
     "indexSymbol": "TAIEX",
-    "indexClose": 38976.81,
-    "ma200": 41995.94,
-    "drawdown20dPct": 18.58,
-    "annualizedVol20dPct": 62.31,
+    "indexClose": 38633.29,
+    "ma200": 42030.19,
+    "drawdown20dPct": 17.5,
+    "annualizedVol20dPct": 60.49,
     "reasons": [
       "美股 S&P 500 (7,257) 低於 200MA (7,371)",
-      "加權指數 (38,977) 低於 200MA (41,996)",
-      "近 20 日最大回撤 18.58% (> 10%)",
-      "近 20 日年化波動率 62.31% (> 25%)"
+      "加權指數 (38,633) 低於 200MA (42,030)",
+      "近 20 日最大回撤 17.50% (> 10%)",
+      "近 20 日年化波動率 60.49% (> 25%)"
     ],
     "usMacro": {
       "asOfDate": "2026-12-08",
-      "fetchedAtTaipei": "2026-12-09 14:02",
+      "fetchedAtTaipei": "2026-12-09 15:55",
       "fromCache": false,
       "sp500": {
         "close": 7257.08,

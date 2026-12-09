@@ -94,6 +94,7 @@ class TwseTpexClient:
         self._twse_rev: dict[str, dict[str, Optional[float]]] = {}
         self._tpex_rev: dict[str, dict[str, Optional[float]]] = {}
         self._twse_margin: dict[str, dict[str, Any]] = {}
+        self._twse_margin_20d_ago: dict[str, dict[str, Any]] = {}
         self._tpex_margin: dict[str, dict[str, Any]] = {}
         self._tdcc_400_pct: dict[str, float] = {}
         self._twse_punish_loaded = False
@@ -377,8 +378,43 @@ class TwseTpexClient:
         self._tpex_rev = self.normalize_monthly_revenue_rows(tpex_rev_raw)
         self._twse_margin = self.normalize_margin_rows(twse_margin_raw)
         self._tpex_margin = self.normalize_margin_rows(tpex_margin_raw)
+        self._twse_margin_20d_ago = await self._fetch_twse_margin_20d_ago()
         self._tdcc_400_pct = self.normalize_tdcc_400_rows(tdcc_raw)
         self._prefetched = True
+
+    async def _fetch_twse_margin_20d_ago(self) -> dict[str, dict[str, Any]]:
+        """單次免費抓取約 20 個交易日前的 TWSE MI_MARGN 全市場融資餘額，即時提供 20 日融資變化率基準。"""
+        tz_tw = dt.timezone(dt.timedelta(hours=8))
+        today = dt.datetime.now(tz_tw).date()
+        for delta in (28, 29, 30, 31, 32, 33):
+            d = today - dt.timedelta(days=delta)
+            if d.weekday() >= 5:
+                continue
+            url = (
+                f"https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN"
+                f"?date={d.strftime('%Y%m%d')}&selectType=ALL&response=json"
+            )
+            payload = await self._safe_fetch(url)
+            if not isinstance(payload, dict) or payload.get("stat") != "OK":
+                continue
+            tables = payload.get("tables") or []
+            if len(tables) < 2 or not isinstance(tables[1], dict):
+                continue
+            data_rows = tables[1].get("data") or []
+            if not data_rows:
+                continue
+            iso_d = d.strftime("%Y-%m-%d")
+            out: dict[str, dict[str, Any]] = {}
+            for row in data_rows:
+                if not isinstance(row, list) or len(row) < 7:
+                    continue
+                sym = str(row[0]).strip().upper()
+                bal = _to_float(row[6])
+                if sym and bal is not None and bal >= 0:
+                    out[sym] = {"date": iso_d, "MarginPurchaseTodayBalance": bal}
+            if out:
+                return out
+        return {}
 
     @staticmethod
     def normalize_margin_rows(rows: Any) -> dict[str, dict[str, Any]]:
@@ -401,15 +437,23 @@ class TwseTpexClient:
                 row.get("融資今日餘額")
                 or row.get("資餘額")
                 or row.get("MarginPurchaseTodayBalance")
+                or row.get("MarginPurchaseBalance")
                 or row.get("融資餘額")
             )
             if bal is None or bal < 0:
                 continue
+            prev_bal = _to_float(
+                row.get("融資前日餘額")
+                or row.get("MarginPurchaseBalancePreviousDay")
+            )
             iso_date = roc_to_iso(_get_first_str(row, ["日期", "Date", "資料日期"])) or today_iso
-            out[sym.strip().upper()] = {
+            entry: dict[str, Any] = {
                 "date": iso_date,
                 "MarginPurchaseTodayBalance": bal,
             }
+            if prev_bal is not None and prev_bal >= 0:
+                entry["MarginPurchasePrevBalance"] = prev_bal
+            out[sym.strip().upper()] = entry
         return out
 
     @staticmethod
@@ -542,6 +586,7 @@ class TwseTpexClient:
             "etfPremiumDiscountPct": etf_nav_entry.get("premiumDiscountPct") if etf_nav_entry else None,
             "dailyQuote": daily_quote,
             "dailyMargin": margin_snap,
+            "dailyMargin20dAgo": self._twse_margin_20d_ago.get(sym),
             "tdccMajorHolder400Pct": self._tdcc_400_pct.get(sym),
             "monthlyRevenueSnap": rev_snap,
         }

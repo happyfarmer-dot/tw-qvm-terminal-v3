@@ -524,16 +524,36 @@ def _load_0050_adj_series(cache_mgr: PipelineCacheManager) -> Optional[pd.Series
 def _append_daily_margin_row(
     existing_rows: list[dict[str, Any]],
     daily_margin: Optional[dict[str, Any]],
+    margin_20d_ago: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
     rows = [r for r in (existing_rows or []) if isinstance(r, dict) and r.get("date")]
+    by_date = {str(r["date"])[:10]: r for r in rows}
+    if margin_20d_ago and margin_20d_ago.get("date") and margin_20d_ago.get("MarginPurchaseTodayBalance") is not None:
+        d20 = str(margin_20d_ago["date"])[:10]
+        by_date.setdefault(
+            d20,
+            {
+                "date": d20,
+                "MarginPurchaseTodayBalance": float(margin_20d_ago["MarginPurchaseTodayBalance"]),
+            },
+        )
     if daily_margin and daily_margin.get("date") and daily_margin.get("MarginPurchaseTodayBalance") is not None:
-        by_date = {str(r["date"])[:10]: r for r in rows}
-        by_date[str(daily_margin["date"])[:10]] = {
-            "date": str(daily_margin["date"])[:10],
+        d_cur = str(daily_margin["date"])[:10]
+        by_date[d_cur] = {
+            "date": d_cur,
             "MarginPurchaseTodayBalance": float(daily_margin["MarginPurchaseTodayBalance"]),
         }
-        rows = [by_date[d] for d in sorted(by_date.keys())[-120:]]
-    return rows
+        # 若尚無歷史基準（例如 TPEx 首日入庫），以前日餘額補齊基準點以免 marginChange20dPct 為空
+        if len(by_date) < 2 and daily_margin.get("MarginPurchasePrevBalance") is not None:
+            try:
+                prev_d = (dt.date.fromisoformat(d_cur) - dt.timedelta(days=1)).isoformat()
+                by_date[prev_d] = {
+                    "date": prev_d,
+                    "MarginPurchaseTodayBalance": float(daily_margin["MarginPurchasePrevBalance"]),
+                }
+            except Exception:
+                pass
+    return [by_date[d] for d in sorted(by_date.keys())[-120:]]
 
 
 def _update_tdcc_history_and_4w_change(
@@ -776,7 +796,7 @@ async def run_pipeline(
 
     # 4. 逐檔處理追蹤清單
     benchmark_0050_series = _load_0050_adj_series(cache_mgr)
-    max_yf_fpe_per_run = int(os.getenv("MAX_YFINANCE_FPE_PER_RUN", "0"))
+    max_yf_fpe_per_run = int(os.getenv("MAX_YFINANCE_FPE_PER_RUN", "40"))
     yf_fpe_fetched = 0
     snapshots: list[TwStockSnapshot] = []
     failed_symbols: list[dict[str, str]] = []
@@ -876,6 +896,7 @@ async def run_pipeline(
             data["margin_rows"] = _append_daily_margin_row(
                 list(data.get("margin_rows") or []),
                 official_snap.get("dailyMargin"),
+                official_snap.get("dailyMargin20dAgo"),
             )
             tdcc_hist, major_holder_4w = _update_tdcc_history_and_4w_change(
                 list(data.get("tdcc_400_history") or []),
@@ -1147,14 +1168,19 @@ async def run_pipeline(
                 "nonDebtFundedDividend",
                 "trendVsMa120Pct",
                 "pbRatio",
-                "rs3mVs0050Pct",
-                "rs12mVs0050Pct",
             ):
                 d["ratios"].pop(drop_r, None)
             if is_etf_item:
                 d["ratios"] = {
                     k: d["ratios"][k]
-                    for k in ("dividendYieldPct", "mom12m1mSharpe", "rs6mVs0050Pct", "trendVsMa200Pct")
+                    for k in (
+                        "dividendYieldPct",
+                        "mom12m1mSharpe",
+                        "rs3mVs0050Pct",
+                        "rs6mVs0050Pct",
+                        "rs12mVs0050Pct",
+                        "trendVsMa200Pct",
+                    )
                     if k in d["ratios"]
                 }
 

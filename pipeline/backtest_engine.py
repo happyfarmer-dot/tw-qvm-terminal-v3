@@ -872,27 +872,47 @@ def run_walk_forward_backtest(
                 else:
                     ic_h2[k].append(ic_v)
 
-    # --- 自動決策規則：若任一 v3.0 新增因子在前後兩段 Walk-Forward 皆呈現負 IC，自動權重歸 0 並重正規化 ---
+    # --- 自動決策規則（v3.1）：
+    # 1) 硬性樣本門檻：僅允許 months >= 24 且 firstHalfMeanIc 與 secondHalfMeanIc 皆有效（各 >= 4 月）的因子參與自動加權；
+    #    未達門檻者自動權重歸零並列入 prunedFactors（reason: insufficient_months (<24)）。
+    # 2) 雙段負 IC 剔除：若前後兩段 Walk-Forward Rank IC 皆為負值，亦自動權重歸零。 ---
     pruned_factors: list[dict[str, Any]] = []
     active_alpha_weights: dict[str, float] = {}
     for k, label, init_w in v3_new_alpha_candidates:
-        h1_mean = float(np.mean(ic_h1[k])) if ic_h1[k] else 0.0
-        h2_mean = float(np.mean(ic_h2[k])) if ic_h2[k] else 0.0
+        n_full = len(ic_full[k])
+        n_h1 = len(ic_h1[k])
+        n_h2 = len(ic_h2[k])
+        h1_mean = float(np.mean(ic_h1[k])) if n_h1 >= 4 else None
+        h2_mean = float(np.mean(ic_h2[k])) if n_h2 >= 4 else None
+        if n_full < 24 or h1_mean is None or h2_mean is None:
+            pruned_factors.append(
+                {
+                    "factor": k,
+                    "label": label,
+                    "engine": "V3_ALPHA_GROWTH",
+                    "months": n_full,
+                    "firstHalfIc": round(h1_mean, 4) if h1_mean is not None else None,
+                    "secondHalfIc": round(h2_mean, 4) if h2_mean is not None else None,
+                    "reason": "insufficient_months (<24)",
+                }
+            )
+            continue
         if h1_mean < 0.0 and h2_mean < 0.0:
             pruned_factors.append(
                 {
                     "factor": k,
                     "label": label,
                     "engine": "V3_ALPHA_GROWTH",
+                    "months": n_full,
                     "firstHalfIc": round(h1_mean, 4),
                     "secondHalfIc": round(h2_mean, 4),
                     "reason": "前後兩段 Walk-Forward Rank IC 皆為負值，依自動決策規則權重歸零並降列為觀察欄位。",
                 }
             )
         else:
-            # 依全期間正 IC 強度微調權重（防止單一年份過擬合，僅溫和縮放 ±25%）
-            full_mean = float(np.mean(ic_full[k])) if ic_full[k] else 0.0
-            adj_mult = 1.15 if (h1_mean > 0 and h2_mean > 0 and full_mean > 0.02) else (0.75 if full_mean < 0 else 1.0)
+            # 依全期間與雙段正 IC 強度微調權重（防止單一年份過擬合，僅溫和縮放 ±25%）
+            full_mean = float(np.mean(ic_full[k]))
+            adj_mult = 1.25 if (h1_mean > 0 and h2_mean > 0 and full_mean > 0.01) else (0.75 if full_mean < 0 else 1.0)
             active_alpha_weights[k] = init_w * adj_mult
 
     if not active_alpha_weights:
@@ -902,14 +922,31 @@ def run_walk_forward_backtest(
 
     active_def_weights: dict[str, float] = {}
     for k, label, init_w in v3_def_candidates:
-        h1_mean = float(np.mean(ic_h1[k])) if ic_h1[k] else 0.0
-        h2_mean = float(np.mean(ic_h2[k])) if ic_h2[k] else 0.0
+        n_full = len(ic_full[k])
+        n_h1 = len(ic_h1[k])
+        n_h2 = len(ic_h2[k])
+        h1_mean = float(np.mean(ic_h1[k])) if n_h1 >= 4 else None
+        h2_mean = float(np.mean(ic_h2[k])) if n_h2 >= 4 else None
+        if n_full < 24 or h1_mean is None or h2_mean is None:
+            pruned_factors.append(
+                {
+                    "factor": k,
+                    "label": label,
+                    "engine": "V3_DEFENSIVE",
+                    "months": n_full,
+                    "firstHalfIc": round(h1_mean, 4) if h1_mean is not None else None,
+                    "secondHalfIc": round(h2_mean, 4) if h2_mean is not None else None,
+                    "reason": "insufficient_months (<24)",
+                }
+            )
+            continue
         if h1_mean < 0.0 and h2_mean < 0.0:
             pruned_factors.append(
                 {
                     "factor": k,
                     "label": label,
                     "engine": "V3_DEFENSIVE",
+                    "months": n_full,
                     "firstHalfIc": round(h1_mean, 4),
                     "secondHalfIc": round(h2_mean, 4),
                     "reason": "前後兩段 Walk-Forward Rank IC 皆為負值，依自動決策規則權重歸零並降列為觀察欄位。",
@@ -1040,6 +1077,7 @@ def run_walk_forward_backtest(
         rebal_every_months: int,
         use_ma200_stop: bool = False,
         buffer_rank_multiplier: float = 2.0,
+        buffer_rank_cutoff: Optional[int] = None,
         inverse_vol_weight: bool = True,
         apply_risk_budget: bool = False,
     ) -> tuple[pd.Series, float]:
@@ -1066,20 +1104,35 @@ def run_walk_forward_backtest(
                     new_weights = {s: 1.0 / len(selected) for s in selected}
                 else:
                     ranked = sorted(scored.keys(), key=lambda s: scored[s][mode], reverse=True)
-                    buffer_cutoff = int(top_n * buffer_rank_multiplier)
+                    buffer_cutoff = (
+                        buffer_rank_cutoff
+                        if buffer_rank_cutoff is not None
+                        else int(top_n * buffer_rank_multiplier)
+                    )
                     buffer_set = set(ranked[:buffer_cutoff])
+                    buy_candidates = ranked[:top_n] if buffer_rank_cutoff is not None else ranked
 
+                    # 雙門檻排名緩衝帶（Buffer Rule）：既有持股只要仍在 buffer_cutoff（如第 35 名）內且未觸及紅線即續抱不賣
                     selected = [s for s in weights.keys() if s in buffer_set]
                     if use_ma200_stop:
                         selected = [s for s in selected if scored[s]["above_ma200"] > 0.5]
 
-                    for s in ranked:
+                    # 新買入優先從前 top_n（前 20 名）挑選，補齊至 top_n 檔
+                    for s in buy_candidates:
                         if len(selected) >= top_n:
                             break
                         if s not in selected:
                             if use_ma200_stop and scored[s]["above_ma200"] <= 0.5:
                                 continue
                             selected.append(s)
+                    if len(selected) < top_n:
+                        for s in ranked:
+                            if len(selected) >= top_n:
+                                break
+                            if s not in selected:
+                                if use_ma200_stop and scored[s]["above_ma200"] <= 0.5:
+                                    continue
+                                selected.append(s)
 
                     if selected:
                         if inverse_vol_weight:
@@ -1089,11 +1142,11 @@ def run_walk_forward_backtest(
                         else:
                             new_weights = {s: 1.0 / len(selected) for s in selected}
 
-            # 連續風險預算縮放（若啟用，於市場高波/破年線時平滑轉入現金緩衝）
+            # 連續風險預算縮放（加入 5% 死區緩衝，避免微幅波動造成無效換手）
             if apply_risk_budget and new_weights:
                 rb_scale = monthly_risk_budget.get(ym, 100.0) / 100.0
                 cur_sum = sum(new_weights.values())
-                if cur_sum > 0:
+                if cur_sum > 0 and (do_rebal or abs(rb_scale - cur_sum) > 0.05):
                     new_weights = {s: (w / cur_sum) * rb_scale for s, w in new_weights.items()}
 
             all_syms = set(weights.keys()) | set(new_weights.keys())
@@ -1118,8 +1171,8 @@ def run_walk_forward_backtest(
     bm_rets, bm_turn = simulate("benchmark_ew", rebal_every_months=6, inverse_vol_weight=False)
     v1_rets, v1_turn = simulate("legacy_v1", rebal_every_months=3, use_ma200_stop=True, buffer_rank_multiplier=1.2, inverse_vol_weight=False)
     v2_bal_rets, v2_bal_turn = simulate("v2_balanced", rebal_every_months=6, buffer_rank_multiplier=2.2, inverse_vol_weight=True)
-    v3_def_rets, v3_def_turn = simulate("v3_defensive", rebal_every_months=6, buffer_rank_multiplier=2.4, inverse_vol_weight=True, apply_risk_budget=False)
-    v3_alpha_rets, v3_alpha_turn = simulate("v3_alpha_growth", rebal_every_months=3, buffer_rank_multiplier=1.6, inverse_vol_weight=False, apply_risk_budget=True)
+    v3_def_rets, v3_def_turn = simulate("v3_defensive", rebal_every_months=6, buffer_rank_cutoff=48, inverse_vol_weight=True, apply_risk_budget=False)
+    v3_alpha_rets, v3_alpha_turn = simulate("v3_alpha_growth", rebal_every_months=3, buffer_rank_cutoff=35, inverse_vol_weight=False, apply_risk_budget=True)
 
     aligned_0050 = raw_0050_rets.reindex(bm_rets.index).fillna(bm_rets) if raw_0050_rets is not None else bm_rets
 
